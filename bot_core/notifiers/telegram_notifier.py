@@ -1,4 +1,5 @@
 import asyncio
+
 from loguru import logger
 
 try:
@@ -14,7 +15,9 @@ class TelegramNotifier:
         self.enabled = bool(bot_token and chat_id and Bot is not None)
 
         if not self.enabled:
-            logger.warning("TelegramNotifier disabled (missing TG_BOT_TOKEN or TG_CHAT_ID or telegram package).")
+            logger.warning(
+                "TelegramNotifier disabled (missing TG_BOT_TOKEN or TG_CHAT_ID or telegram package)."
+            )
 
     async def _send_async(self, text: str):
         bot = Bot(token=self.bot_token)

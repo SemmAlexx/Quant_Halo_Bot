@@ -1,14 +1,23 @@
 import uuid
+from typing import Any
+
 from loguru import logger
-from bot_core.exchange.binance_client import BinanceClientWrapper
-from bot_core.risk.risk_manager import RiskManager
+
 from bot_core.data.trade_models import Trade
 from bot_core.data.trade_store import TradeStore
+from bot_core.exchange.binance_client_v4 import BinanceClientWrapperV4
 from bot_core.notifiers.telegram_notifier import TelegramNotifier
+from bot_core.risk.risk_manager import RiskManager
 
 
 class TradeEngine:
-    def __init__(self, client: BinanceClientWrapper, risk: RiskManager, store: TradeStore, notifier: TelegramNotifier):
+    def __init__(
+        self,
+        client: BinanceClientWrapperV4,
+        risk: RiskManager,
+        store: TradeStore,
+        notifier: TelegramNotifier,
+    ):
         self.client = client
         self.risk = risk
         self.store = store
@@ -43,7 +52,7 @@ class TradeEngine:
     def open_trade(
         self,
         symbol: str,
-        side: str,          # "LONG" | "SHORT"
+        side: str,  # "LONG" | "SHORT"
         strategy: str,
         balance_usdt: float,
         entry_price: float,
@@ -52,7 +61,7 @@ class TradeEngine:
         leverage: int,
         notes: str = "",
     ) -> Trade:
-        pos = self.risk.calculate_position_size(
+        pos: dict[str, Any] = self.risk.calculate_position_size(
             balance_usdt=balance_usdt,
             entry_price=entry_price,
             stop_price=stop_price,
@@ -79,21 +88,27 @@ class TradeEngine:
             f"qty={trade.quantity:.6f} lev={trade.leverage}"
         )
 
-        # OFFLINE: реально не відправляємо ордер. ONLINE: зробимо пізніше
-        if self.client.available:
-            logger.warning("ONLINE mode: ордери поки НЕ реалізовані (зробимо наступним кроком).")
+        # OFFLINE: реально не відправляємо ордер. ONLINE: реалізуємо пізніше
+        if getattr(self.client, "available", False):
+            logger.warning(
+                "ONLINE mode: ордери поки НЕ реалізовані (зробимо наступним кроком)."
+            )
 
         self.store.append(trade)
         self.notifier.send(self._fmt_open(trade))
         return trade
 
-    def close_trade(self, trade: Trade, exit_price: float, reason: str, analysis: str = "") -> Trade:
+    def close_trade(
+        self, trade: Trade, exit_price: float, reason: str, analysis: str = ""
+    ) -> Trade:
         trade.closed_at = Trade.now_iso()
         trade.exit_price = exit_price
         trade.exit_reason = reason
 
         if analysis:
-            trade.notes = (trade.notes + "\n" if trade.notes else "") + f"Post-analysis: {analysis}"
+            trade.notes = (
+                trade.notes + "\n" if trade.notes else ""
+            ) + f"Post-analysis: {analysis}"
 
         # PnL (спрощено)
         if trade.side == "LONG":
@@ -102,7 +117,11 @@ class TradeEngine:
             pnl = (trade.entry_price - exit_price) * trade.quantity
 
         trade.pnl_usdt = float(pnl)
-        trade.pnl_pct = float((pnl / (trade.entry_price * trade.quantity)) * 100) if trade.quantity > 0 else 0.0
+        trade.pnl_pct = (
+            float((pnl / (trade.entry_price * trade.quantity)) * 100)
+            if trade.quantity > 0
+            else 0.0
+        )
 
         logger.info(
             f"[CLOSE] {trade.strategy} | {trade.symbol} {trade.side} | "

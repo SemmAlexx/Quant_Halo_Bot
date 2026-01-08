@@ -1,7 +1,8 @@
 from binance.client import Client
 from binance.exceptions import BinanceAPIException
-from bot_core.config.settings import Settings
 from loguru import logger
+
+from bot_core.config.settings import Settings
 
 
 class BinanceClientWrapper:
@@ -16,7 +17,9 @@ class BinanceClientWrapper:
         s = self.settings.binance
 
         try:
-            client = Client(api_key=s.api_key, api_secret=s.api_secret, testnet=s.use_testnet)
+            client = Client(
+                api_key=s.api_key, api_secret=s.api_secret, testnet=s.use_testnet
+            )
 
             if s.use_testnet:
                 logger.info("Binance client initialized in TESTNET mode")
@@ -35,7 +38,9 @@ class BinanceClientWrapper:
             self.client = None
             self.available = False
         except Exception as e:
-            logger.exception(f"Неочікувана помилка при ініціалізації Binance клієнта: {e}")
+            logger.exception(
+                f"Неочікувана помилка при ініціалізації Binance клієнта: {e}"
+            )
             self.client = None
             self.available = False
 

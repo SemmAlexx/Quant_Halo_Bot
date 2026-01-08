@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Literal, Optional
-import pandas as pd
 
+import pandas as pd
 
 Side = Literal["LONG", "SHORT"]
 
@@ -38,11 +38,10 @@ def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     close = df["close"]
     prev_close = close.shift(1)
 
-    tr = pd.concat([
-        (high - low).abs(),
-        (high - prev_close).abs(),
-        (low - prev_close).abs()
-    ], axis=1).max(axis=1)
+    tr = pd.concat(
+        [(high - low).abs(), (high - prev_close).abs(), (low - prev_close).abs()],
+        axis=1,
+    ).max(axis=1)
 
     return tr.rolling(period).mean()
 
@@ -54,9 +53,12 @@ class SimpleTrendStrategy:
     - filter: RSI
     - SL/TP: ATR-based (адаптивно до волатильності)
     """
+
     name = "simple_trend_v3_ema_rsi_atr"
 
-    def build_signal_from_candles(self, symbol: str, df: pd.DataFrame, prefer_side: Optional[str] = None) -> Signal:
+    def build_signal_from_candles(
+        self, symbol: str, df: pd.DataFrame, prefer_side: Optional[str] = None
+    ) -> Signal:
         close = df["close"]
         ema20 = ema(close, 20)
         ema50 = ema(close, 50)
@@ -81,7 +83,9 @@ class SimpleTrendStrategy:
         else:
             side = "LONG" if last_ema20 >= last_ema50 else "SHORT"
             lev = 2
-            base_notes = f"Weak trend; EMA20≈EMA50, RSI={last_rsi:.1f} → cautious {side}"
+            base_notes = (
+                f"Weak trend; EMA20≈EMA50, RSI={last_rsi:.1f} → cautious {side}"
+            )
 
         # Align to scanner if provided
         if prefer_side in ("LONG", "SHORT") and prefer_side != side:
@@ -112,5 +116,5 @@ class SimpleTrendStrategy:
             stop_price=float(stop),
             take_price=float(take),
             leverage=lev,
-            notes=notes
+            notes=notes,
         )

@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List
+
 import pandas as pd
 from loguru import logger
 
-from bot_core.data.market_data import OfflineCSVMarketData, CandleRequest
+from bot_core.data.market_data import CandleRequest, OfflineCSVMarketData
 
 
 @dataclass
@@ -33,11 +34,10 @@ def _atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     close = df["close"]
     prev_close = close.shift(1)
 
-    tr = pd.concat([
-        (high - low).abs(),
-        (high - prev_close).abs(),
-        (low - prev_close).abs()
-    ], axis=1).max(axis=1)
+    tr = pd.concat(
+        [(high - low).abs(), (high - prev_close).abs(), (low - prev_close).abs()],
+        axis=1,
+    ).max(axis=1)
 
     return tr.rolling(period).mean()
 
@@ -52,7 +52,10 @@ class MarketScannerV1:
         - ATR% (щоб була волатильність, але не дика)
         - volume (підтвердження)
     """
-    def __init__(self, market_data: OfflineCSVMarketData, timeframe: str = "1m", limit: int = 500):
+
+    def __init__(
+        self, market_data: OfflineCSVMarketData, timeframe: str = "1m", limit: int = 500
+    ):
         self.md = market_data
         self.timeframe = timeframe
         self.limit = limit
@@ -62,12 +65,20 @@ class MarketScannerV1:
 
         for sym in symbols:
             try:
-                df = self.md.load_ohlcv(CandleRequest(symbol=sym, timeframe=self.timeframe, limit=self.limit))
+                df = self.md.load_ohlcv(
+                    CandleRequest(
+                        symbol=sym, timeframe=self.timeframe, limit=self.limit
+                    )
+                )
             except FileNotFoundError:
-                logger.warning(f"[SCAN] Missing candles CSV for {sym} ({self.timeframe}). Skipping.")
+                logger.warning(
+                    f"[SCAN] Missing candles CSV for {sym} ({self.timeframe}). Skipping."
+                )
                 continue
             except Exception as e:
-                logger.warning(f"[SCAN] Failed to load candles for {sym}: {e}. Skipping.")
+                logger.warning(
+                    f"[SCAN] Failed to load candles for {sym}: {e}. Skipping."
+                )
                 continue
 
             if len(df) < 60:
@@ -89,12 +100,16 @@ class MarketScannerV1:
             last_atr = float(atr14.iloc[-1]) if pd.notna(atr14.iloc[-1]) else 0.0
 
             # Trend component (normalized)
-            trend_spread = (last_ema20 - last_ema50) / max(last_close, 1e-9)  # ~percentage
+            trend_spread = (last_ema20 - last_ema50) / max(
+                last_close, 1e-9
+            )  # ~percentage
             trend_score = abs(trend_spread) * 100.0  # convert to easier scale
 
             # RSI component: prefer near 50, penalize extremes
             rsi_dist = abs(last_rsi - 50.0)
-            rsi_score = max(0.0, 25.0 - rsi_dist)  # max 25 when rsi=50, 0 when rsi >=75 or <=25
+            rsi_score = max(
+                0.0, 25.0 - rsi_dist
+            )  # max 25 when rsi=50, 0 when rsi >=75 or <=25
 
             # ATR component: ATR% moderate is good
             atr_pct = (last_atr / max(last_close, 1e-9)) * 100.0
@@ -110,7 +125,9 @@ class MarketScannerV1:
             med_vol = float(vol.tail(200).median())
             last_vol = float(vol.iloc[-1])
             vol_ratio = (last_vol / med_vol) if med_vol > 0 else 1.0
-            vol_score = min(15.0, max(0.0, (vol_ratio - 0.8) * 10.0))  # mild reward if above typical
+            vol_score = min(
+                15.0, max(0.0, (vol_ratio - 0.8) * 10.0)
+            )  # mild reward if above typical
 
             score = float(trend_score + rsi_score + atr_score + vol_score)
 

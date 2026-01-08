@@ -1,5 +1,6 @@
-from pydantic import BaseModel
 import os
+
+from pydantic import BaseModel
 
 
 class BinanceSettings(BaseModel):
@@ -16,7 +17,7 @@ class TelegramSettings(BaseModel):
 class RiskSettings(BaseModel):
     max_risk_per_trade: float = 0.01  # 1% від депо
     max_daily_drawdown: float = 0.05  # 5% просадка на день
-    max_leverage: int = 5             # адекватне плече для старту
+    max_leverage: int = 5  # адекватне плече для старту
 
 
 class Settings(BaseModel):

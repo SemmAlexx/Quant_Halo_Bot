@@ -1,6 +1,7 @@
 from dataclasses import dataclass
-import pandas as pd
 from pathlib import Path
+
+import pandas as pd
 from loguru import logger
 
 
@@ -17,6 +18,7 @@ class OfflineCSVMarketData:
     Формат CSV:
     timestamp,open,high,low,close,volume
     """
+
     def __init__(self, data_dir: str = "data"):
         self.data_dir = Path(data_dir)
 
@@ -34,7 +36,9 @@ class OfflineCSVMarketData:
         df = df.dropna().reset_index(drop=True)
 
         if len(df) > req.limit:
-            df = df.iloc[-req.limit:].reset_index(drop=True)
+            df = df.iloc[-req.limit :].reset_index(drop=True)
 
-        logger.info(f"Loaded OFFLINE candles: {req.symbol} {req.timeframe} rows={len(df)}")
+        logger.info(
+            f"Loaded OFFLINE candles: {req.symbol} {req.timeframe} rows={len(df)}"
+        )
         return df

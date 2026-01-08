@@ -1,5 +1,6 @@
 import pandas as pd
 
+
 def resample_ohlcv(df: pd.DataFrame, timeframe: str = "15T") -> pd.DataFrame:
     """
     timeframe examples:
@@ -14,9 +15,9 @@ def resample_ohlcv(df: pd.DataFrame, timeframe: str = "15T") -> pd.DataFrame:
     out = pd.DataFrame()
     out["open"] = d["open"].resample(timeframe).first()
     out["high"] = d["high"].resample(timeframe).max()
-    out["low"]  = d["low"].resample(timeframe).min()
-    out["close"]= d["close"].resample(timeframe).last()
-    out["volume"]= d["volume"].resample(timeframe).sum()
+    out["low"] = d["low"].resample(timeframe).min()
+    out["close"] = d["close"].resample(timeframe).last()
+    out["volume"] = d["volume"].resample(timeframe).sum()
 
     out = out.dropna().reset_index()
     out["timestamp"] = (out["dt"].astype("int64") // 10**6).astype("int64")

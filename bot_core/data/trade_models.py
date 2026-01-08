@@ -1,7 +1,7 @@
-from pydantic import BaseModel
 from datetime import datetime
 from typing import Literal, Optional
 
+from pydantic import BaseModel
 
 Side = Literal["LONG", "SHORT"]
 ExitReason = Literal["TP", "SL", "MANUAL", "TIMEOUT", "SIGNAL"]

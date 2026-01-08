@@ -1,5 +1,6 @@
-from bot_core.config.settings import Settings
 from loguru import logger
+
+from bot_core.config.settings import Settings
 
 
 class RiskManager:
@@ -31,7 +32,9 @@ class RiskManager:
         - used_leverage: фактично використане плече (обрізане по максимуму з налаштувань).
         """
         if balance_usdt <= 0:
-            logger.warning("Balance is zero or negative, cannot calculate position size.")
+            logger.warning(
+                "Balance is zero or negative, cannot calculate position size."
+            )
             return {
                 "quantity": 0.0,
                 "notional": 0.0,
@@ -46,7 +49,9 @@ class RiskManager:
 
         price_diff = abs(entry_price - stop_price)
         if price_diff <= 0:
-            logger.warning("Price diff between entry and stop is zero. Cannot calculate risk.")
+            logger.warning(
+                "Price diff between entry and stop is zero. Cannot calculate risk."
+            )
             return {
                 "quantity": 0.0,
                 "notional": 0.0,
