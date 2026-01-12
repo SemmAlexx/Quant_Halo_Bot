@@ -1,7 +1,45 @@
+# Python
 __pycache__/
+*.pyc
+*.pyo
+
+# Virtual env
+venv/
+.env
+
+# Data & runs
+data/*.csv
+runs/
+trades*.jsonl
+*.jsonl
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/__pycache__/
 *.pyc
 .DS_Store
 runs/
 *.log
 *.jsonl
 *_tmp*
+
+# macOS
+.DS_Store
+
+# Logs
+*.log
+bot.log
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Runtime outputs
+runs/
+trades*.jsonl
+*.jsonl
+
+# Local experiment artifacts
+data/experience_summary.json
+sweep_results.csv
