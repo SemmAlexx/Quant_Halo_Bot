@@ -43,3 +43,4 @@ trades*.jsonl
 # Local experiment artifacts
 data/experience_summary.json
 sweep_results.csv
+*.bak
