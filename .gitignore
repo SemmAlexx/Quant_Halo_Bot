@@ -44,3 +44,6 @@ trades*.jsonl
 data/experience_summary.json
 sweep_results.csv
 *.bak
+
+# Ruff
+.ruff_cache/
