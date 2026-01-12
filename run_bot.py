@@ -1,21 +1,13 @@
 import random
-<<<<<<< HEAD
 import sys
 import argparse
 from dataclasses import dataclass
-=======
-
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
 from loguru import logger
 
 from bot_core.config.settings import load_settings
 from bot_core.data.market_data import CandleRequest, OfflineCSVMarketData
 from bot_core.data.resample_v2 import resample_ohlcv
 from bot_core.data.trade_store import TradeStore
-<<<<<<< HEAD
-=======
-from bot_core.exchange.binance_client import BinanceClientWrapper
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
 from bot_core.learning.experience_store_v1 import ExperienceStoreV1
 from bot_core.learning.policy_v1 import PolicyV1
 from bot_core.learning.post_trade_analyzer_v1 import PostTradeAnalyzerV1
@@ -24,10 +16,7 @@ from bot_core.notifiers.telegram_notifier import TelegramNotifier
 from bot_core.risk.risk_manager import RiskManager
 from bot_core.strategies.simple_trend_v3 import SimpleTrendStrategyV3
 from bot_core.trade_engine import TradeEngine
-<<<<<<< HEAD
 
-=======
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
 
 TOP20_USDTM = [
     "BTCUSDT",
@@ -132,14 +121,10 @@ def main(
 
     settings = load_settings()
 
-<<<<<<< HEAD
-    # У paper/offline режимі ключі не потрібні
+    # ✅ У paper/offline режимі ключі не потрібні
     if (not paper) and (
         not settings.binance.api_key or not settings.binance.api_secret
     ):
-=======
-    if not settings.binance.api_key or not settings.binance.api_secret:
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
         logger.error(
             "BINANCE_API_KEY / BINANCE_API_SECRET не задані в змінних середовища"
         )
@@ -165,13 +150,8 @@ def main(
     policy = PolicyV1()
     summary = exp_store.load_summary()
 
-<<<<<<< HEAD
     if not getattr(client, "available", False):
         print("⚠️ OFFLINE режим: свічки беремо з CSV.")
-=======
-    if not client.available:
-        print("⚠️ OFFLINE режим: Binance недоступний. Беремо свічки з CSV.")
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
 
     balance_usdt = client.get_available_usdt_balance()
     print("Available USDT balance:", balance_usdt)
@@ -179,11 +159,7 @@ def main(
     md = OfflineCSVMarketData("data")
     scanner = MarketScannerV2(md, limit_1m=1200, tf="15min")
 
-<<<<<<< HEAD
     top = scanner.scan(TOP20_USDTM, top_k=top_k)
-=======
-    top = scanner.scan(TOP20_USDTM, top_k=10)
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
     if not top:
         print("❌ Scanner found 0 symbols (no CSV data). Add CSVs to ./data first.")
         return 0
@@ -196,53 +172,14 @@ def main(
     for r in top[: min(10, len(top))]:
         print(f"{r.symbol}: {r.score:.1f} | {r.reason}")
 
-<<<<<<< HEAD
     chosen = None
     chosen_signal = None
     chosen_future = None
-=======
-        chosen = None
-    chosen_signal = None
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
 
     strat = SimpleTrendStrategyV3()
 
     for candidate in top:
         prefer_side = "SHORT" if "BEAR" in candidate.reason else "LONG"
-<<<<<<< HEAD
-=======
-
-        df_1m = md.load_ohlcv(
-            CandleRequest(symbol=candidate.symbol, timeframe="1m", limit=1200)
-        )
-        df = resample_ohlcv(df_1m, "15min")
-
-        signal = strat.build_signal_from_candles(
-            symbol=candidate.symbol, df=df, prefer_side=prefer_side
-        )
-
-        signal.notes = (
-            signal.notes + "\n" if signal.notes else ""
-        ) + f"Scanner: {candidate.reason}"
-
-        # GATE v1: skip if conflict
-        if "Align scanner=" in signal.notes:
-            print(f"⛔ Gate: conflict on {candidate.symbol} → skip")
-            continue
-
-        chosen = candidate
-        chosen_signal = signal
-        break
-
-    if not chosen:
-        print("⛔ Gate: no aligned setup in TOP list → SKIP cycle.")
-        return
-
-    best = chosen
-    signal = chosen_signal
-
-    print(f"\n✅ Selected (aligned): {best.symbol} (score={best.score:.1f})")
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
 
         df_1m = md.load_ohlcv(
             CandleRequest(symbol=candidate.symbol, timeframe="1m", limit=1200)
@@ -284,23 +221,15 @@ def main(
     print(f"\n✅ Selected (aligned): {best.symbol} (score={best.score:.1f})")
     print(f"\nSignal: {signal.strategy} | {signal.symbol} | {signal.side}")
     print(
-<<<<<<< HEAD
         f"Entry={signal.entry_price:.6f}, Stop={signal.stop_price:.6f}, "
         f"Take={signal.take_price:.6f}, Lev={signal.leverage}"
-=======
-        f"Entry={signal.entry_price:.6f}, Stop={signal.stop_price:.6f}, Take={signal.take_price:.6f}, Lev={signal.leverage}"
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
     )
     print("Notes:", signal.notes)
 
     decision = policy.decide(signal, summary)
     if not decision.allow:
         print(f"⛔ Policy block: {decision.reason}")
-<<<<<<< HEAD
         return 0
-=======
-        return
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
     if decision.leverage != signal.leverage:
         print(f"⚙️ Policy: {decision.reason}")
         signal.leverage = decision.leverage
@@ -333,8 +262,6 @@ def main(
         "🧠 Learning saved | strategy stats:",
         summary.get("by_strategy", {}).get(signal.strategy, {}),
     )
-
-<<<<<<< HEAD
     print("\n✅ Done. Check trades file and Telegram (if enabled).")
     print(f"🧾 Trades file: {trades_file}")
     return 0
@@ -398,9 +325,3 @@ def cli_main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(cli_main())
-=======
-    print("\n✅ Done. Check trades.jsonl and Telegram (if enabled).")
-
-    if __name__ == "__main__":
-        main()
->>>>>>> 8f474f0 (D1 stable: dom-thr=0.65 dom-pen=30 explore=0.10)
