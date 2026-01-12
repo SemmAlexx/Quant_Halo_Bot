@@ -1,6 +1,7 @@
 import random
 import sys
 import argparse
+import re
 from dataclasses import dataclass
 from loguru import logger
 
@@ -53,18 +54,76 @@ class PaperClient:
         return float(self.balance_usdt)
 
 
-def split_history_future(df, min_hist: int = 200, horizon: int = 48):
+def split_history_future(df, min_hist: int = 200, horizon: int = 48, purge: int = 0):
     """
-    Розділяє df на (історія, майбутнє) так, щоб:
-    - сигнал будувався лише на історії
-    - результат визначався тільки по future
-    horizon=48 => 12 годин на 15m
+    df -> (history, future) with purge gap to reduce leakage.
+    purge: number of 15m candles to skip between history end and future start.
     """
     n = len(df)
-    if n < (min_hist + horizon + 10):
+    if n < (min_hist + purge + horizon + 10):
         return None, None
-    i = random.randint(min_hist, n - horizon - 1)
-    return df.iloc[:i].copy(), df.iloc[i : i + horizon].copy()
+
+    i = random.randint(min_hist, n - (purge + horizon) - 1)
+
+    hist = df.iloc[:i].copy()
+    future = df.iloc[i + purge : i + purge + horizon].copy()
+    return hist, future
+
+
+def _extract_float(pattern: str, text: str):
+    m = re.search(pattern, text)
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except Exception:
+        return None
+
+
+def parse_scanner_reason(reason: str) -> dict:
+    """
+    reason example:
+    'BULL | TF=15m | EMA20-EMA50=1.35% | RSI=62.4 | ATR%=1.45 | VolRatio=0.78 | Score=62.0'
+    """
+    out = {}
+    out["ema_gap_pct"] = _extract_float(r"EMA20-EMA50=([-0-9.]+)%", reason)
+    out["rsi"] = _extract_float(r"RSI=([-0-9.]+)", reason)
+    out["atr_pct"] = _extract_float(r"ATR%=([-0-9.]+)", reason)
+    out["vol_ratio"] = _extract_float(r"VolRatio=([-0-9.]+)", reason)
+    out["score"] = _extract_float(r"Score=([-0-9.]+)", reason)
+    return out
+
+
+def entry_gate_v12(prefer_side: str, signal_notes: str, scanner_reason: str):
+    """
+    М'який фільтр якості (v12):
+    - відсікаємо слабкі/перекуплені лонги, слабкі/перепродані шорти
+    - відсікаємо "слабкий тренд + поганий обсяг" (часто -> TIME або SL)
+    """
+    metrics = parse_scanner_reason(scanner_reason)
+    rsi = metrics.get("rsi")
+    vol = metrics.get("vol_ratio")
+    ema_gap = metrics.get("ema_gap_pct")
+
+    notes = signal_notes or ""
+    weak = ("Weak trend" in notes) or ("EMA20≈EMA50" in notes)
+
+    # 1) Перекупленість/перепроданість (не жорстко, щоб не зламати)
+    if prefer_side.upper() == "LONG" and rsi is not None and rsi >= 72.0:
+        return False, f"Gate v12: skip LONG (RSI too high: {rsi:.1f})"
+    if prefer_side.upper() == "SHORT" and rsi is not None and rsi <= 28.0:
+        return False, f"Gate v12: skip SHORT (RSI too low: {rsi:.1f})"
+
+    # 2) Слабкий тренд + слабкий обсяг
+    #   - vol < 0.90 часто означає “немає підхвату”
+    #   - |ema_gap| < 0.80% означає майже флет по тренду
+    if weak:
+        if vol is not None and vol < 0.90:
+            return False, f"Gate v12: skip weak-trend (VolRatio low: {vol:.2f})"
+        if ema_gap is not None and abs(ema_gap) < 0.80:
+            return False, f"Gate v12: skip weak-trend (EMA gap small: {ema_gap:.2f}%)"
+
+    return True, "Gate v12: pass"
 
 
 def simulate_outcome(signal, df_future):
@@ -73,7 +132,10 @@ def simulate_outcome(signal, df_future):
     - LONG: TP якщо high>=take, SL якщо low<=stop
     - SHORT: TP якщо low<=take, SL якщо high>=stop
     - якщо в одній свічці і SL і TP => SL (гірший варіант)
-    - якщо нічого не сталося до кінця => TIME (exit по close останньої свічки)
+    - якщо нічого не сталося до кінця => TIME
+        v10: TIME exit робимо консервативно:
+            LONG -> min(open, close) останньої свічки
+            SHORT -> max(open, close) останньої свічки
     """
     side = str(signal.side).upper()
     stop = float(signal.stop_price)
@@ -102,8 +164,16 @@ def simulate_outcome(signal, df_future):
             if hit_tp:
                 return take, "TP", "Take-profit hit in paper sim"
 
-    last_close = float(df_future.iloc[-1]["close"])
-    return last_close, "TIME", "Timeout exit in paper sim"
+    last = df_future.iloc[-1]
+    last_open = float(last["open"])
+    last_close = float(last["close"])
+
+    if side == "LONG":
+        exit_price = min(last_open, last_close)
+    else:
+        exit_price = max(last_open, last_close)
+
+    return exit_price, "TIME", f"Timeout exit (v10 conservative) @ {exit_price:.8f}"
 
 
 def main(
@@ -114,14 +184,14 @@ def main(
     top_k: int = 10,
     shuffle_top: bool = False,
     seed: int | None = None,
+    purge: int = 0,
+    embargo: int = 0,
 ) -> int:
-    # ✅ для відтворюваних батчів/тестів
     if seed is not None:
         random.seed(seed)
 
     settings = load_settings()
 
-    # ✅ У paper/offline режимі ключі не потрібні
     if (not paper) and (
         not settings.binance.api_key or not settings.binance.api_secret
     ):
@@ -131,7 +201,6 @@ def main(
         print("Помилка: спочатку задай BINANCE_API_KEY та BINANCE_API_SECRET")
         return 1
 
-    # --- client selection ---
     if paper:
         client = PaperClient(balance_usdt=1000.0)
         print("🧾 PAPER режим: Binance НЕ використовується. Беремо дані з CSV.")
@@ -164,7 +233,6 @@ def main(
         print("❌ Scanner found 0 symbols (no CSV data). Add CSVs to ./data first.")
         return 0
 
-    # ✅ анти-залипання: перемішуємо топ, щоб не брати завжди №1
     if shuffle_top:
         random.shuffle(top)
 
@@ -175,6 +243,7 @@ def main(
     chosen = None
     chosen_signal = None
     chosen_future = None
+    chosen_reason = None
 
     strat = SimpleTrendStrategyV3()
 
@@ -187,9 +256,9 @@ def main(
         df = resample_ohlcv(df_1m, "15min")
 
         df_hist, df_future = split_history_future(
-            df, min_hist=min_hist, horizon=horizon
+            df, min_hist=min_hist, horizon=horizon, purge=purge
         )
-        if df_hist is None:
+        if df_hist is None or df_future is None or len(df_future) == 0:
             print(f"⛔ Not enough candles for paper sim on {candidate.symbol} → skip")
             continue
 
@@ -200,15 +269,31 @@ def main(
         signal.notes = (
             signal.notes + "\n" if signal.notes else ""
         ) + f"Scanner: {candidate.reason}"
+        signal.notes = (
+            signal.notes + "\n" if signal.notes else ""
+        ) + f"Regime: {candidate.reason}"
 
-        # GATE v1: skip if conflict
-        if "Align scanner=" in signal.notes:
+        # v12 gate (м'який)
+        ok, why = entry_gate_v12(
+            prefer_side=prefer_side,
+            signal_notes=signal.notes,
+            scanner_reason=candidate.reason,
+        )
+        if not ok:
+            print(f"⛔ {why} on {candidate.symbol} → skip")
+            continue
+        else:
+            # корисно для дебагу: можна прибрати якщо набридне
+            signal.notes = (signal.notes + "\n" if signal.notes else "") + why
+
+        if "Align scanner=" in (signal.notes or ""):
             print(f"⛔ Gate: conflict on {candidate.symbol} → skip")
             continue
 
         chosen = candidate
         chosen_signal = signal
         chosen_future = df_future
+        chosen_reason = candidate.reason
         break
 
     if not chosen:
@@ -221,10 +306,11 @@ def main(
     print(f"\n✅ Selected (aligned): {best.symbol} (score={best.score:.1f})")
     print(f"\nSignal: {signal.strategy} | {signal.symbol} | {signal.side}")
     print(
-        f"Entry={signal.entry_price:.6f}, Stop={signal.stop_price:.6f}, "
-        f"Take={signal.take_price:.6f}, Lev={signal.leverage}"
+        f"Entry={signal.entry_price:.6f}, Stop={signal.stop_price:.6f}, Take={signal.take_price:.6f}, Lev={signal.leverage}"
     )
     print("Notes:", signal.notes)
+
+    _ = embargo  # reserved for v11 multi-window (run_bot is single-trade per run)
 
     decision = policy.decide(signal, summary)
     if not decision.allow:
@@ -246,7 +332,6 @@ def main(
         notes=signal.notes,
     )
 
-    # ✅ Deterministic paper sim from future candles
     exit_price, reason, analysis = simulate_outcome(signal, chosen_future)
     engine.close_trade(trade, exit_price=exit_price, reason=reason, analysis=analysis)
 
@@ -255,7 +340,7 @@ def main(
         exit_price=exit_price,
         reason=reason,
         analysis=analysis,
-        scanner_reason=best.reason,
+        scanner_reason=chosen_reason or best.reason,
     )
 
     print(
@@ -300,6 +385,16 @@ def cli_main() -> int:
         "--seed", type=int, default=None, help="Random seed for reproducible runs"
     )
 
+    p.add_argument(
+        "--purge", type=int, default=4, help="15m bars gap between history and future"
+    )
+    p.add_argument(
+        "--embargo",
+        type=int,
+        default=4,
+        help="15m bars embargo after close (reserved for v11 multi-window)",
+    )
+
     args, unknown = p.parse_known_args()
 
     logger.remove()
@@ -309,7 +404,8 @@ def cli_main() -> int:
     logger.info(
         f"START run_bot.py paper={args.paper} unknown={unknown} log_file={args.log_file} "
         f"horizon={args.horizon} min_hist={args.min_hist} trades_file={args.trades_file} "
-        f"top_k={args.top_k} shuffle_top={args.shuffle_top} seed={args.seed}"
+        f"top_k={args.top_k} shuffle_top={args.shuffle_top} seed={args.seed} "
+        f"purge={args.purge} embargo={args.embargo}"
     )
 
     return main(
@@ -320,6 +416,8 @@ def cli_main() -> int:
         top_k=args.top_k,
         shuffle_top=args.shuffle_top,
         seed=args.seed,
+        purge=args.purge,
+        embargo=args.embargo,
     )
 
 
