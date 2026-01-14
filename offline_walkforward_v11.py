@@ -5,7 +5,6 @@ import json
 import time
 import random
 import statistics as st
-import re
 from dataclasses import dataclass
 from collections import Counter
 
@@ -58,13 +57,17 @@ class PaperClient:
         return float(self.balance_usdt)
 
 
-_RSI_RE = re.compile(r"RSI=([0-9]+(?:\.[0-9]+)?)")
-
-
-def extract_rsi_from_notes(notes: str | None) -> float | None:
+def _extract_rsi_from_notes(notes: str) -> float | None:
+    """
+    Працює з нотатками SimpleTrendStrategyV3 типу:
+      - "... RSI=70.1 → cautious LONG ..."
+      - "... RSI=61.5 → LONG ..."
+    """
     if not notes:
         return None
-    m = _RSI_RE.search(notes)
+    import re
+
+    m = re.search(r"RSI=([-0-9.]+)", notes)
     if not m:
         return None
     try:
@@ -73,42 +76,36 @@ def extract_rsi_from_notes(notes: str | None) -> float | None:
         return None
 
 
-def gate_v12(signal, rsi_hot_long: float, rsi_cold_short: float):
+def gate_v12_light(signal, gate_rsi_hot_long: float, gate_rsi_cold_short: float):
     """
-    Gate v12 (НЕ leaky): використовує тільки signal.notes (тобто history-derived текст).
-    Активніший фільтр:
-      - якщо weak/cautious і RSI перегрітий/перепроданий -> skip
+    Легка (v12) відсічка "перегрітих" weak/cautious сигналів по RSI.
+    Повертає (allow: bool, reason: str)
     """
-    side = str(signal.side).upper()
     notes = signal.notes or ""
-    rsi = extract_rsi_from_notes(notes)
+    rsi = _extract_rsi_from_notes(notes)
+    side = str(signal.side).upper()
 
-    weak = (
-        ("Weak trend" in notes)
-        or ("cautious" in notes)
-        or ("EMA20≈EMA50" in notes)
-        or ("EMA20\u2248EMA50" in notes)
-    )
+    is_weak = ("Weak trend" in notes) or ("cautious" in notes.lower())
+    if not is_weak or rsi is None:
+        return True, "Gate v12: pass"
 
-    if rsi is None:
-        return True, "Gate v12: pass | rsi=NA"
+    if side == "LONG" and rsi >= gate_rsi_hot_long:
+        return False, f"Gate v12: skip (weak LONG RSI={rsi:.1f} >= {gate_rsi_hot_long})"
+    if side == "SHORT" and rsi <= gate_rsi_cold_short:
+        return (
+            False,
+            f"Gate v12: skip (weak SHORT RSI={rsi:.1f} <= {gate_rsi_cold_short})",
+        )
 
-    if weak:
-        if side == "LONG" and rsi >= rsi_hot_long:
-            return False, f"Gate v12: skip | weak+RSI={rsi:.1f} (>= {rsi_hot_long})"
-        if side == "SHORT" and rsi <= rsi_cold_short:
-            return False, f"Gate v12: skip | weak+RSI={rsi:.1f} (<= {rsi_cold_short})"
-
-    return True, f"Gate v12: pass | rsi={rsi:.1f}"
+    return True, "Gate v12: pass"
 
 
 def simulate_outcome_with_bars(signal, df_future):
     """
-    (exit_price, reason, analysis, bars_used)
-    Консервативно:
-      - TP+SL в одному барі -> SL
-      - TIME: v10 conservative (LONG min(open,close), SHORT max(open,close) останнього бару)
-    analysis: SimHit + SimStats
+    Повертає: (exit_price, reason, analysis, bars_used)
+    bars_used = скільки 15m барів реально "пройшло" до виходу (1..horizon), або horizon якщо TIME.
+    Консервативно: якщо TP і SL в одному барі -> SL.
+    TIME: v10 conservative (LONG -> min(open,close), SHORT -> max(open,close)) останнього бару.
     """
     side = str(signal.side).upper()
     stop = float(signal.stop_price)
@@ -117,15 +114,6 @@ def simulate_outcome_with_bars(signal, df_future):
     bars = 0
     max_hi = -1e18
     min_lo = 1e18
-
-    def closest_stats():
-        if side == "LONG":
-            closest_to_tp = max(0.0, take - max_hi)
-            closest_to_sl = max(0.0, min_lo - stop)
-        else:  # SHORT
-            closest_to_tp = max(0.0, min_lo - take)
-            closest_to_sl = max(0.0, stop - max_hi)
-        return closest_to_tp, closest_to_sl
 
     for _, row in df_future.iterrows():
         bars += 1
@@ -138,72 +126,33 @@ def simulate_outcome_with_bars(signal, df_future):
             hit_sl = lo <= stop
             hit_tp = hi >= take
             if hit_sl and hit_tp:
-                ctp, csl = closest_stats()
-                analysis = (
-                    f"SimHit: SL (both TP/SL same bar -> conservative SL) | bars={bars}\n"
-                    f"SimStats: max_hi={max_hi:.8f} min_lo={min_lo:.8f} stop={stop:.8f} take={take:.8f} "
-                    f"closest_to_tp={ctp:.8f} closest_to_sl={csl:.8f}"
-                )
-                return stop, "SL", analysis, bars
+                return stop, "SL", "Both TP/SL in same candle → conservative SL", bars
             if hit_sl:
-                ctp, csl = closest_stats()
-                analysis = (
-                    f"SimHit: SL | bars={bars}\n"
-                    f"SimStats: max_hi={max_hi:.8f} min_lo={min_lo:.8f} stop={stop:.8f} take={take:.8f} "
-                    f"closest_to_tp={ctp:.8f} closest_to_sl={csl:.8f}"
-                )
-                return stop, "SL", analysis, bars
+                return stop, "SL", "Stop-loss hit in paper sim", bars
             if hit_tp:
-                ctp, csl = closest_stats()
-                analysis = (
-                    f"SimHit: TP | bars={bars}\n"
-                    f"SimStats: max_hi={max_hi:.8f} min_lo={min_lo:.8f} stop={stop:.8f} take={take:.8f} "
-                    f"closest_to_tp={ctp:.8f} closest_to_sl={csl:.8f}"
-                )
-                return take, "TP", analysis, bars
+                return take, "TP", "Take-profit hit in paper sim", bars
         else:
             hit_sl = hi >= stop
             hit_tp = lo <= take
             if hit_sl and hit_tp:
-                ctp, csl = closest_stats()
-                analysis = (
-                    f"SimHit: SL (both TP/SL same bar -> conservative SL) | bars={bars}\n"
-                    f"SimStats: max_hi={max_hi:.8f} min_lo={min_lo:.8f} stop={stop:.8f} take={take:.8f} "
-                    f"closest_to_tp={ctp:.8f} closest_to_sl={csl:.8f}"
-                )
-                return stop, "SL", analysis, bars
+                return stop, "SL", "Both TP/SL in same candle → conservative SL", bars
             if hit_sl:
-                ctp, csl = closest_stats()
-                analysis = (
-                    f"SimHit: SL | bars={bars}\n"
-                    f"SimStats: max_hi={max_hi:.8f} min_lo={min_lo:.8f} stop={stop:.8f} take={take:.8f} "
-                    f"closest_to_tp={ctp:.8f} closest_to_sl={csl:.8f}"
-                )
-                return stop, "SL", analysis, bars
+                return stop, "SL", "Stop-loss hit in paper sim", bars
             if hit_tp:
-                ctp, csl = closest_stats()
-                analysis = (
-                    f"SimHit: TP | bars={bars}\n"
-                    f"SimStats: max_hi={max_hi:.8f} min_lo={min_lo:.8f} stop={stop:.8f} take={take:.8f} "
-                    f"closest_to_tp={ctp:.8f} closest_to_sl={csl:.8f}"
-                )
-                return take, "TP", analysis, bars
+                return take, "TP", "Take-profit hit in paper sim", bars
 
     last = df_future.iloc[-1]
     last_open = float(last["open"])
     last_close = float(last["close"])
-
     if side == "LONG":
         exit_price = min(last_open, last_close)
     else:
         exit_price = max(last_open, last_close)
 
-    ctp, csl = closest_stats()
     analysis = (
-        f"SimHit: TIME (v10 conservative) | bars={bars} "
-        f"last_open={last_open:.8f} last_close={last_close:.8f} exit={exit_price:.8f}\n"
-        f"SimStats: max_hi={max_hi:.8f} min_lo={min_lo:.8f} stop={stop:.8f} take={take:.8f} "
-        f"closest_to_tp={ctp:.8f} closest_to_sl={csl:.8f}"
+        f"Timeout exit (v10 conservative) @ {exit_price:.8f} | bars={bars} "
+        f"last_open={last_open:.8f} last_close={last_close:.8f} "
+        f"max_hi={max_hi:.8f} min_lo={min_lo:.8f}"
     )
     return exit_price, "TIME", analysis, bars
 
@@ -225,15 +174,16 @@ def summarize(trades_path: str):
                 reasons[t["exit_reason"]] += 1
                 pnl.append(float(t["pnl_pct"]))
 
-    print("\n=== SUMMARY v11 ===")
+    print("\n=== SUMMARY v11.1 ===")
     print("file:", trades_path)
     print("closed:", closed)
     print("reasons:", dict(reasons))
-
     if pnl:
         pnl_sorted = sorted(pnl)
 
         def pct(p):
+            if not pnl_sorted:
+                return None
             k = int(round((p / 100) * (len(pnl_sorted) - 1)))
             return pnl_sorted[max(0, min(len(pnl_sorted) - 1, k))]
 
@@ -256,6 +206,7 @@ def main():
     ap.add_argument("--top-k", type=int, default=10)
     ap.add_argument("--shuffle-top", action="store_true")
 
+    # anti-leak knobs (15m bars)
     ap.add_argument(
         "--purge",
         type=int,
@@ -266,25 +217,41 @@ def main():
         "--embargo", type=int, default=0, help="cooldown after EXIT (15m bars)"
     )
 
+    # multi-window controls
     ap.add_argument(
         "--max-trades-per-episode",
         type=int,
         default=50,
         help="cap trades inside one episode",
     )
-    ap.add_argument("--outdir", default="runs/wf_v11", help="output directory")
 
-    # ✅ Gate thresholds (щоб легко крутити з CLI)
+    # ✅ v11.1: multi-symbol
+    ap.add_argument(
+        "--symbols-per-episode",
+        type=int,
+        default=3,
+        help="how many symbols to use inside one episode (from TOP list)",
+    )
+    ap.add_argument(
+        "--max-symbol-tries",
+        type=int,
+        default=3,
+        help="how many symbols to try per window before shifting i",
+    )
+
+    ap.add_argument("--outdir", default="runs/wf_v11_1", help="output directory")
+
+    # gate knobs (v12 light)
     ap.add_argument(
         "--gate-rsi-hot-long",
         type=float,
-        default=70.0,
+        default=72.0,
         help="if weak/cautious LONG and RSI >= this -> skip",
     )
     ap.add_argument(
         "--gate-rsi-cold-short",
         type=float,
-        default=30.0,
+        default=28.0,
         help="if weak/cautious SHORT and RSI <= this -> skip",
     )
 
@@ -292,8 +259,8 @@ def main():
 
     os.makedirs(args.outdir, exist_ok=True)
     ts = time.strftime("%Y%m%d_%H%M%S")
-    log_file = os.path.join(args.outdir, f"wf_v11_{ts}.log")
-    trades_file = os.path.join(args.outdir, f"trades_wf_v11_{ts}.jsonl")
+    log_file = os.path.join(args.outdir, f"wf_v11_1_{ts}.log")
+    trades_file = os.path.join(args.outdir, f"trades_wf_v11_1_{ts}.jsonl")
 
     logger.remove()
     logger.add(sys.stderr, level="INFO")
@@ -301,6 +268,7 @@ def main():
 
     settings = load_settings()
 
+    # paper client + core
     client = PaperClient(balance_usdt=1000.0)
     risk = RiskManager(settings)
     store = TradeStore(trades_file)
@@ -319,11 +287,12 @@ def main():
     fails = 0
     total_trades = 0
 
-    # ✅ лічильники “скіків” (бо вони не в jsonl)
-    gate_skips = 0
+    # SKIP STATS
+    windows_checked = 0
     conflict_skips = 0
+    gate_skips = 0
     policy_skips = 0
-    total_windows_checked = 0
+    not_enough_data_skips = 0
 
     for ep in range(args.episodes):
         seed = args.seed0 + ep
@@ -338,114 +307,137 @@ def main():
         if args.shuffle_top:
             random.shuffle(top)
 
-        chosen = None
-        chosen_df = None
-        prefer_side = None
+        # ✅ v11.1: беремо N символів на епізод (пул)
+        sym_pool = top[: max(1, min(args.symbols_per_episode, len(top)))]
 
-        for cand in top:
+        # pre-load dfs for pool (and cache)
+        pool = []
+        for cand in sym_pool:
             df_1m = md.load_ohlcv(
                 CandleRequest(symbol=cand.symbol, timeframe="1m", limit=1200)
             )
             df = resample_ohlcv(df_1m, "15min")
-            if len(df) >= (args.min_hist + args.purge + args.horizon + 10):
-                chosen = cand
-                chosen_df = df
-                prefer_side = "SHORT" if "BEAR" in cand.reason else "LONG"
-                break
+            pool.append((cand, df))
 
-        if chosen is None:
-            fails += 1
+        # визначаємо валідний n (беремо найменший по пулу, щоб i не вилітав)
+        min_n = min(len(df) for _, df in pool) if pool else 0
+        if min_n < (args.min_hist + args.purge + args.horizon + 10):
+            not_enough_data_skips += 1
             continue
 
-        df = chosen_df
-        n = len(df)
-
-        i = random.randint(args.min_hist, n - (args.purge + args.horizon) - 1)
+        # стартовий індекс
+        i = random.randint(args.min_hist, min_n - (args.purge + args.horizon) - 1)
 
         trades_in_ep = 0
         while trades_in_ep < args.max_trades_per_episode:
             if i < args.min_hist:
                 i = args.min_hist
-            if i > n - (args.purge + args.horizon) - 1:
+            if i > min_n - (args.purge + args.horizon) - 1:
                 break
 
-            total_windows_checked += 1
+            windows_checked += 1
+            took_trade = False
 
-            df_hist = df.iloc[:i].copy()
-            df_future = df.iloc[i + args.purge : i + args.purge + args.horizon].copy()
-            if len(df_future) == 0:
-                break
+            # ✅ v11.1: у кожному вікні пробуємо кілька символів
+            tries = 0
+            for cand, df in pool:
+                if tries >= max(1, args.max_symbol_tries):
+                    break
+                tries += 1
 
-            signal = strat.build_signal_from_candles(
-                symbol=chosen.symbol, df=df_hist, prefer_side=prefer_side
-            )
+                if i > len(df) - (args.purge + args.horizon) - 1:
+                    continue  # цей символ коротший — пропускаємо
 
-            signal.notes = (
-                signal.notes + "\n" if signal.notes else ""
-            ) + f"Scanner: {chosen.reason}"
-            signal.notes = (
-                signal.notes + "\n" if signal.notes else ""
-            ) + f"Regime: {chosen.reason}"
-            signal.notes = (
-                (signal.notes + "\n" if signal.notes else "")
-                + f"WF: ep={ep} seed={seed} i={i} purge={args.purge} horizon={args.horizon} embargo={args.embargo}"
-            )
+                prefer_side = "SHORT" if "BEAR" in cand.reason else "LONG"
 
-            if "Align scanner=" in (signal.notes or ""):
-                conflict_skips += 1
+                df_hist = df.iloc[:i].copy()
+                df_future = df.iloc[
+                    i + args.purge : i + args.purge + args.horizon
+                ].copy()
+                if len(df_future) == 0:
+                    continue
+
+                signal = strat.build_signal_from_candles(
+                    symbol=cand.symbol, df=df_hist, prefer_side=prefer_side
+                )
+
+                # tag notes
+                signal.notes = (
+                    signal.notes + "\n" if signal.notes else ""
+                ) + f"Scanner: {cand.reason}"
+                signal.notes = (
+                    signal.notes + "\n" if signal.notes else ""
+                ) + f"Regime: {cand.reason}"
+                signal.notes = (
+                    (signal.notes + "\n" if signal.notes else "")
+                    + f"WF: ep={ep} seed={seed} i={i} purge={args.purge} horizon={args.horizon} embargo={args.embargo} "
+                    + f"pool={len(pool)} tries={tries}/{args.max_symbol_tries}"
+                )
+
+                # conflict skip
+                if "Align scanner=" in (signal.notes or ""):
+                    conflict_skips += 1
+                    continue
+
+                # gate v12 light
+                allow_gate, gate_reason = gate_v12_light(
+                    signal, args.gate_rsi_hot_long, args.gate_rsi_cold_short
+                )
+                signal.notes = (
+                    signal.notes + "\n" if signal.notes else ""
+                ) + gate_reason
+                if not allow_gate:
+                    gate_skips += 1
+                    continue
+
+                decision = policy.decide(signal, summary)
+                if not decision.allow:
+                    policy_skips += 1
+                    continue
+                if decision.leverage != signal.leverage:
+                    signal.leverage = decision.leverage
+
+                balance_usdt = client.get_available_usdt_balance()
+                trade = engine.open_trade(
+                    symbol=signal.symbol,
+                    side=signal.side,
+                    strategy=signal.strategy,
+                    balance_usdt=balance_usdt,
+                    entry_price=signal.entry_price,
+                    stop_price=signal.stop_price,
+                    take_price=signal.take_price,
+                    leverage=signal.leverage,
+                    notes=signal.notes,
+                )
+
+                exit_price, reason, analysis, bars_used = simulate_outcome_with_bars(
+                    signal, df_future
+                )
+                engine.close_trade(
+                    trade, exit_price=exit_price, reason=reason, analysis=analysis
+                )
+
+                summary = analyzer.record_closed_trade(
+                    trade=trade,
+                    exit_price=exit_price,
+                    reason=reason,
+                    analysis=analysis,
+                    scanner_reason=cand.reason,
+                )
+
+                total_trades += 1
+                trades_in_ep += 1
+
+                # рухаємось вперед: purge + bars_used + embargo
+                i = i + args.purge + bars_used + args.embargo
+                took_trade = True
+                break  # ✅ в цьому вікні ми вже взяли трейд
+
+            if not took_trade:
+                # якщо за це вікно не знайшли трейд ні по одному символу — зсуваємось на 1 бар
                 i += 1
-                continue
 
-            allow_gate, gate_note = gate_v12(
-                signal, args.gate_rsi_hot_long, args.gate_rsi_cold_short
-            )
-            signal.notes = (signal.notes + "\n" if signal.notes else "") + gate_note
-            if not allow_gate:
-                gate_skips += 1
-                i += 1
-                continue
-
-            decision = policy.decide(signal, summary)
-            if not decision.allow:
-                policy_skips += 1
-                i += 1
-                continue
-            if decision.leverage != signal.leverage:
-                signal.leverage = decision.leverage
-
-            balance_usdt = client.get_available_usdt_balance()
-
-            trade = engine.open_trade(
-                symbol=signal.symbol,
-                side=signal.side,
-                strategy=signal.strategy,
-                balance_usdt=balance_usdt,
-                entry_price=signal.entry_price,
-                stop_price=signal.stop_price,
-                take_price=signal.take_price,
-                leverage=signal.leverage,
-                notes=signal.notes,
-            )
-
-            exit_price, reason, analysis, bars_used = simulate_outcome_with_bars(
-                signal, df_future
-            )
-            engine.close_trade(
-                trade, exit_price=exit_price, reason=reason, analysis=analysis
-            )
-
-            summary = analyzer.record_closed_trade(
-                trade=trade,
-                exit_price=exit_price,
-                reason=reason,
-                analysis=analysis,
-                scanner_reason=chosen.reason,
-            )
-
-            total_trades += 1
-            trades_in_ep += 1
-
-            i = i + args.purge + bars_used + args.embargo
+        # end episode
 
     print("log:", log_file)
     print("trades:", trades_file)
@@ -453,10 +445,11 @@ def main():
     print("total_trades:", total_trades)
 
     print("\n=== SKIP STATS ===")
-    print("windows_checked:", total_windows_checked)
+    print("windows_checked:", windows_checked)
     print("conflict_skips:", conflict_skips)
     print("gate_skips:", gate_skips)
     print("policy_skips:", policy_skips)
+    print("not_enough_data_skips:", not_enough_data_skips)
 
     summarize(trades_file)
 
