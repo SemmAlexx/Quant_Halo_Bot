@@ -3,10 +3,10 @@ from typing import List
 
 import pandas as pd
 
-from bot_core.data.market_data import CandleRequest, OfflineCSVMarketData
+from bot_core.data.market_data import CandleRequest, MarketData
 from bot_core.data.resample_v2 import resample_ohlcv
 
-__version__ = "2.0"
+__version__ = "2.1"
 
 
 @dataclass
@@ -45,26 +45,34 @@ def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
 class MarketScannerV2:
     """
     15m-aware scanner:
-    - load 1m candles, resample -> 15m
+    - load 1m candles (NEED >= 1200 to get >= 80 x 15m candles)
+    - resample -> 15m
     - compute EMA20/EMA50, RSI14, ATR%, VolRatio on 15m
     - output score + direction
     """
 
-    def __init__(
-        self, md: OfflineCSVMarketData, limit_1m: int = 1200, tf: str = "15min"
-    ):
+    def __init__(self, md: MarketData, limit_1m: int = 1200, tf: str = "15min"):
         self.md = md
-        self.limit_1m = limit_1m
+        # ✅ критично: не менше 1200, інакше 15m свічок буде <80
+        self.limit_1m = max(1200, int(limit_1m))
         self.tf = tf
 
     def scan(self, symbols: List[str], top_k: int = 10) -> List[ScanResult]:
         out: List[ScanResult] = []
+
         for sym in symbols:
             try:
                 df_1m = self.md.load_ohlcv(
                     CandleRequest(symbol=sym, timeframe="1m", limit=self.limit_1m)
                 )
+
+                # safeguard: якщо біржа повернула менше 1200, це майже гарантовано дасть <80 на 15m
+                if len(df_1m) < 1100:
+                    continue
+
                 df = resample_ohlcv(df_1m, self.tf)
+
+                # ✅ потрібно мінімум 80 свічок 15m для стабільних EMA/RSI/ATR/vol
                 if len(df) < 80:
                     continue
 
@@ -75,11 +83,8 @@ class MarketScannerV2:
 
                 rr = float(rsi(close, 14).iloc[-1])
                 aa = float(atr(df, 14).iloc[-1])
-                atr_pct = (
-                    (aa / float(close.iloc[-1])) * 100.0
-                    if float(close.iloc[-1])
-                    else 0.0
-                )
+                last_close = float(close.iloc[-1]) if len(close) else 0.0
+                atr_pct = (aa / last_close) * 100.0 if last_close else 0.0
 
                 vol = df["volume"]
                 vol_avg = (
@@ -94,10 +99,12 @@ class MarketScannerV2:
                 score = 50.0
                 score += min(15.0, abs(ema_diff_pct) * 40.0)  # trend strength
                 score += min(15.0, max(0.0, (vol_ratio - 1.0) * 8.0))  # volume impulse
+
                 if 40 <= rr <= 60:
                     score += 10.0
                 elif rr < 30 or rr > 70:
                     score -= 10.0
+
                 if 0.25 <= atr_pct <= 0.8:
                     score += 5.0
                 else:
@@ -108,7 +115,9 @@ class MarketScannerV2:
                     f"RSI={rr:.1f} | ATR%={atr_pct:.2f} | VolRatio={vol_ratio:.2f} | Score={score:.1f}"
                 )
                 out.append(ScanResult(sym, score, reason))
-            except FileNotFoundError:
+
+            except Exception:
+                # сканер не має падати через один символ
                 continue
 
         out.sort(key=lambda x: x.score, reverse=True)

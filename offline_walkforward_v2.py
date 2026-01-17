@@ -8,7 +8,6 @@ from bot_core.config.settings import load_settings
 from bot_core.data.market_data import CandleRequest, OfflineCSVMarketData
 from bot_core.data.resample_v2 import resample_ohlcv
 from bot_core.data.trade_store import TradeStore
-from bot_core.exchange.binance_client import BinanceClientWrapper
 from bot_core.learning.experience_store_v1 import ExperienceStoreV1
 from bot_core.learning.policy_v1 import PolicyV1
 from bot_core.learning.post_trade_analyzer_v1 import PostTradeAnalyzerV1
@@ -16,6 +15,23 @@ from bot_core.notifiers.telegram_notifier import TelegramNotifier
 from bot_core.risk.risk_manager import RiskManager
 from bot_core.strategies.simple_trend_v3 import SimpleTrendStrategyV3
 from bot_core.trade_engine import TradeEngine
+
+
+# --- OFFLINE CLIENT (no Binance/Bybit dependency) ---
+class OfflineClient:
+    """
+    Minimal client stub for offline training / walkforward.
+    TradeEngine checks getattr(client, "available", False) -> should be False.
+    """
+
+    available = False
+
+    def __init__(self, starting_balance_usdt: float = 1000.0):
+        self._balance = float(starting_balance_usdt)
+
+    def get_available_usdt_balance(self) -> float:
+        return float(self._balance)
+
 
 TOP20_USDTM = [
     "BTCUSDT",
@@ -105,6 +121,12 @@ def main():
     ap.add_argument("--lookahead", type=int, default=300)
     ap.add_argument("--tf", type=str, default="15min")
     ap.add_argument("--log-every", type=int, default=25)
+    ap.add_argument(
+        "--starting-balance",
+        type=float,
+        default=1000.0,
+        help="Offline starting balance used only for risk sizing.",
+    )
     args = ap.parse_args()
 
     random.seed(args.seed)
@@ -115,7 +137,10 @@ def main():
     settings = load_settings()
 
     notifier = TelegramNotifier(None, None)  # disable telegram for training
-    client = BinanceClientWrapper(settings)
+
+    # ✅ OFFLINE client instead of Binance/Bybit
+    client = OfflineClient(starting_balance_usdt=args.starting_balance)
+
     risk = RiskManager(settings)
     store = TradeStore("trades.jsonl")
     engine = TradeEngine(client, risk, store, notifier)

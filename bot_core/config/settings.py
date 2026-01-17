@@ -1,9 +1,8 @@
 import os
-
 from pydantic import BaseModel
 
 
-class BinanceSettings(BaseModel):
+class BybitSettings(BaseModel):
     api_key: str
     api_secret: str
     use_testnet: bool = True  # стартуємо з TESTNET
@@ -11,7 +10,7 @@ class BinanceSettings(BaseModel):
 
 class TelegramSettings(BaseModel):
     bot_token: str | None = None
-    chat_id: str | None = None  # потім додамо твій чат/канал
+    chat_id: str | None = None
 
 
 class RiskSettings(BaseModel):
@@ -21,7 +20,7 @@ class RiskSettings(BaseModel):
 
 
 class Settings(BaseModel):
-    binance: BinanceSettings
+    bybit: BybitSettings
     telegram: TelegramSettings
     risk: RiskSettings
 
@@ -31,10 +30,10 @@ def load_settings() -> Settings:
     Завантажує налаштування із змінних середовища.
     Ключі НЕ зберігаємо в коді.
     """
-    binance = BinanceSettings(
-        api_key=os.getenv("BINANCE_API_KEY", ""),
-        api_secret=os.getenv("BINANCE_API_SECRET", ""),
-        use_testnet=os.getenv("BINANCE_USE_TESTNET", "true").lower() == "true",
+    bybit = BybitSettings(
+        api_key=os.getenv("BYBIT_API_KEY", ""),
+        api_secret=os.getenv("BYBIT_API_SECRET", ""),
+        use_testnet=os.getenv("BYBIT_USE_TESTNET", "true").lower() == "true",
     )
 
     telegram = TelegramSettings(
@@ -49,7 +48,7 @@ def load_settings() -> Settings:
     )
 
     return Settings(
-        binance=binance,
+        bybit=bybit,
         telegram=telegram,
         risk=risk,
     )

@@ -22,7 +22,6 @@ def _extract_from_notes(notes: str) -> Dict[str, Any]:
     """
     out: Dict[str, Any] = {}
 
-    # Common patterns we already log in scanner/strategy
     out["ema_diff_pct"] = _extract_float(r"EMA20-EMA50=([\-0-9\.]+)%", notes)
     out["rsi"] = _extract_float(r"RSI=([0-9\.]+)", notes)
     out["atr_pct"] = _extract_float(r"ATR%=([0-9\.]+)", notes)
@@ -43,15 +42,21 @@ class PostTradeAnalyzerV1:
         analysis: str,
         scanner_reason: str = "",
     ) -> Dict[str, Any]:
-        # trade fields expected from your TradeEngine/Trade object:
-        # id, symbol, side, strategy, entry_price, stop_price, take_price, qty, leverage, pnl_usdt, pnl_pct, notes
         notes = getattr(trade, "notes", "") or ""
         combined_notes = notes + ("\n" + scanner_reason if scanner_reason else "")
 
         features = _extract_from_notes(combined_notes)
+
+        trade_id = str(getattr(trade, "trade_id", getattr(trade, "id", "unknown")))
+
+        # qty може бути qty або quantity залежно від моделі
+        qty = getattr(trade, "qty", None)
+        if qty is None:
+            qty = getattr(trade, "quantity", 0.0)
+
         rec = ExperienceRecord(
             ts=time.time(),
-            trade_id=str(getattr(trade, "trade_id", getattr(trade, "id", "unknown"))),
+            trade_id=trade_id,
             symbol=str(getattr(trade, "symbol", "")),
             side=str(getattr(trade, "side", "")),
             strategy=str(getattr(trade, "strategy", "")),
@@ -59,7 +64,7 @@ class PostTradeAnalyzerV1:
             entry=float(getattr(trade, "entry_price", 0.0)),
             stop=float(getattr(trade, "stop_price", 0.0)),
             take=float(getattr(trade, "take_price", 0.0)),
-            qty=float(getattr(trade, "qty", 0.0)),
+            qty=float(qty or 0.0),
             exit=float(exit_price),
             reason=str(reason),
             pnl_usdt=float(getattr(trade, "pnl_usdt", 0.0)),
@@ -70,7 +75,9 @@ class PostTradeAnalyzerV1:
         )
 
         self.store.append(rec)
+
+        # ✅ важливо: передаємо trade_id для дедупу статистики
         summary = self.store.update_summary_with_trade(
-            rec.strategy, rec.symbol, rec.pnl_usdt
+            rec.strategy, rec.symbol, rec.pnl_usdt, trade_id=trade_id
         )
         return summary

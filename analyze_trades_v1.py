@@ -11,6 +11,8 @@ from typing import Any
 
 def _safe_float(x: Any, default: float = 0.0) -> float:
     try:
+        if x is None:
+            return float(default)
         return float(x)
     except Exception:
         return float(default)
@@ -20,21 +22,62 @@ def _safe_int(x: Any, default: int | None = None) -> int | None:
     try:
         if x is None:
             return default
-        return int(x)
+        return int(float(x))
     except Exception:
         return default
 
 
-def _iso_to_ts(iso: str | None) -> int | None:
+def _iso_to_ts_sec(iso: str | None) -> int | None:
     if not iso:
         return None
     try:
-        dt = datetime.fromisoformat(str(iso))
+        s = str(iso).replace("Z", "+00:00")
+        dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return int(dt.timestamp())
     except Exception:
         return None
+
+
+def _normalize_epoch_to_sec(ts: int | float | None) -> int | None:
+    """
+    Accepts seconds or milliseconds epoch.
+    If value looks like ms (>1e12), convert to seconds.
+    """
+    if ts is None:
+        return None
+    try:
+        v = float(ts)
+        if v > 1e12:  # ms epoch
+            v = v / 1000.0
+        return int(v)
+    except Exception:
+        return None
+
+
+def _pick_ts_sec(row: dict, keys: tuple[str, ...]) -> int | None:
+    """
+    Best-effort timestamp picking:
+    - prefer numeric epoch keys (sec or ms)
+    - fallback to ISO keys (opened_at / closed_at)
+    """
+    for k in keys:
+        if k in row and row[k] is not None:
+            v = row[k]
+            if isinstance(v, (int, float)):
+                out = _normalize_epoch_to_sec(v)
+                if out is not None:
+                    return out
+            if isinstance(v, str) and v.strip():
+                # could be numeric or iso
+                out = _normalize_epoch_to_sec(_safe_int(v))
+                if out is not None:
+                    return out
+                out = _iso_to_ts_sec(v)
+                if out is not None:
+                    return out
+    return None
 
 
 def _load_rows(path: str) -> list[dict]:
@@ -53,24 +96,38 @@ def _load_rows(path: str) -> list[dict]:
     return rows
 
 
+def _ev_upper(r: dict) -> str:
+    return str(r.get("event") or r.get("type") or r.get("action") or "").strip().upper()
+
+
 def _is_open_row(r: dict) -> bool:
-    ev = str(r.get("event") or "").upper()
-    if ev == "OPEN":
+    ev = _ev_upper(r)
+    if ev in {"OPEN", "ENTRY", "ENTER"}:
         return True
-    if r.get("is_open") is True and r.get("exit_reason") in (None, "", "null"):
+    if r.get("is_open") is True and (r.get("exit_reason") in (None, "", "null")):
+        return True
+    # heuristic: has entry/opened_at but no clear close markers
+    if (
+        r.get("entry_price") is not None
+        and r.get("exit_price") is None
+        and r.get("closed_at") is None
+    ):
         return True
     return False
 
 
 def _is_close_row(r: dict) -> bool:
-    ev = str(r.get("event") or "").upper()
-    if ev == "CLOSE":
+    ev = _ev_upper(r)
+    if ev in {"CLOSE", "CLOSED", "EXIT"}:
         return True
     if r.get("is_open") is False:
         return True
     if r.get("exit_reason") in ("TP", "SL", "TIME"):
         return True
     if r.get("closed_at") is not None and r.get("exit_price") is not None:
+        return True
+    # heuristic: any realized PnL field implies a close row
+    if r.get("pnl_usdt") is not None or r.get("pnl") is not None:
         return True
     return False
 
@@ -93,6 +150,7 @@ class TradeClosed:
 
 def extract_closed_trades(trades_path: str) -> list[TradeClosed]:
     rows = _load_rows(trades_path)
+
     by_id: dict[str, list[dict]] = {}
     for r in rows:
         tid = str(r.get("trade_id") or "").strip()
@@ -105,51 +163,96 @@ def extract_closed_trades(trades_path: str) -> list[TradeClosed]:
         opens = [g for g in grp if _is_open_row(g)]
         closes = [g for g in grp if _is_close_row(g)]
 
+        if not closes:
+            continue
+
+        # Choose best open: earliest open timestamp
         open_row = None
         if opens:
             open_row = sorted(
                 opens,
-                key=lambda x: (
-                    _safe_int(x.get("opened_at_ts"), 0)
-                    or _iso_to_ts(x.get("opened_at"))
-                    or 0
-                ),
+                key=lambda x: _pick_ts_sec(
+                    x,
+                    (
+                        "opened_at_ts",
+                        "open_ts",
+                        "ts_open",
+                        "ts",
+                        "timestamp",
+                        "opened_at",
+                        "open_time",
+                    ),
+                )
+                or 0,
             )[0]
 
-        close_row = None
-        if closes:
-            close_row = sorted(
-                closes,
-                key=lambda x: (
-                    _safe_int(x.get("closed_at_ts"), 0)
-                    or _iso_to_ts(x.get("closed_at"))
-                    or 0
+        # Choose best close: latest close timestamp
+        close_row = sorted(
+            closes,
+            key=lambda x: _pick_ts_sec(
+                x,
+                (
+                    "closed_at_ts",
+                    "close_ts",
+                    "ts_close",
+                    "exit_ts",
+                    "ts",
+                    "timestamp",
+                    "closed_at",
+                    "close_time",
                 ),
-            )[-1]
-        else:
-            # fallback: if only one row exists, skip (no realized pnl)
-            continue
+            )
+            or 0,
+        )[-1]
 
-        opened_at_ts = _safe_int(close_row.get("opened_at_ts"))
-        if opened_at_ts is None and open_row is not None:
-            opened_at_ts = _safe_int(open_row.get("opened_at_ts")) or _iso_to_ts(
-                open_row.get("opened_at")
+        opened_at_ts = None
+        if open_row is not None:
+            opened_at_ts = _pick_ts_sec(
+                open_row,
+                (
+                    "opened_at_ts",
+                    "open_ts",
+                    "ts_open",
+                    "ts",
+                    "timestamp",
+                    "opened_at",
+                    "open_time",
+                ),
+            )
+        if opened_at_ts is None:
+            # fallback: sometimes open ts is duplicated into close row
+            opened_at_ts = _pick_ts_sec(
+                close_row,
+                ("opened_at_ts", "open_ts", "ts_open", "opened_at", "open_time"),
             )
 
-        closed_at_ts = _safe_int(close_row.get("closed_at_ts")) or _iso_to_ts(
-            close_row.get("closed_at")
+        closed_at_ts = _pick_ts_sec(
+            close_row,
+            (
+                "closed_at_ts",
+                "close_ts",
+                "ts_close",
+                "exit_ts",
+                "ts",
+                "timestamp",
+                "closed_at",
+                "close_time",
+            ),
         )
 
-        pnl = _safe_float(close_row.get("pnl_usdt"), 0.0)
-        if pnl == 0.0 and close_row.get("pnl_usdt") is None:
-            # if missing, skip
+        # Require realized pnl field presence (but allow 0.0 if explicitly present)
+        if "pnl_usdt" in close_row:
+            pnl = _safe_float(close_row.get("pnl_usdt"), 0.0)
+        elif "pnl" in close_row:
+            pnl = _safe_float(close_row.get("pnl"), 0.0)
+        else:
             continue
 
         closed.append(
             TradeClosed(
                 trade_id=tid,
                 symbol=str(close_row.get("symbol") or ""),
-                side=str(close_row.get("side") or ""),
+                side=str(close_row.get("side") or ""),  # usually LONG/SHORT
                 strategy=str(close_row.get("strategy") or ""),
                 leverage=int(_safe_int(close_row.get("leverage"), 1) or 1),
                 risk_frac=(
@@ -210,7 +313,6 @@ def _streaks(pnls: list[float]) -> tuple[int, int]:
             cur_l += 1
             cur_w = 0
         else:
-            # treat 0 as reset
             cur_w = 0
             cur_l = 0
         best_win = max(best_win, cur_w)
@@ -228,7 +330,7 @@ def compute_metrics(trades_path: str) -> dict[str, Any]:
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p < 0]
 
-    equity = []
+    equity: list[float] = []
     s = 0.0
     for p in pnls:
         s += p
@@ -245,13 +347,12 @@ def compute_metrics(trades_path: str) -> dict[str, Any]:
     mdd = _max_drawdown(equity)
     best_win_streak, best_loss_streak = _streaks(pnls)
 
-    # simple “sharpe-ish”: mean / std of trade pnl
+    # mean / std of trade pnl
     mean = pnl_avg
     var = sum((p - mean) ** 2 for p in pnls) / max(1, (n - 1))
     std = var**0.5
     sharpe_like = (mean / std) if std > 1e-12 else 0.0
 
-    # breakdowns
     by_reason: dict[str, int] = {}
     by_strategy: dict[str, dict[str, Any]] = {}
     by_symbol: dict[str, dict[str, Any]] = {}
@@ -269,12 +370,10 @@ def compute_metrics(trades_path: str) -> dict[str, Any]:
         _acc(by_strategy, t.strategy or "NA", t.pnl_usdt)
         _acc(by_symbol, t.symbol or "NA", t.pnl_usdt)
 
-    # finalize winrates
     for b in (by_strategy, by_symbol):
         for k, d in b.items():
             d["winrate"] = (d["wins"] / d["trades"]) if d["trades"] else 0.0
 
-    # timespan
     t0 = trades[0].closed_at_ts or 0
     t1 = trades[-1].closed_at_ts or 0
 

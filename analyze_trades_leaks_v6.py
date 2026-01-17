@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
 """
-Trades JSONL Leak Analyzer v6 (robust)
+Trades JSONL Leak Analyzer v6.1 (robust, fixed)
 
-Goal:
-- Work with slightly different JSONL schemas (side/type/event/action).
-- Group rows by trade_id, detect OPEN/CLOSE rows, compute durations.
-- Flag same-timestamp closes (<= 1s) and exact TP/SL hits.
-
-Usage:
-  python analyze_trades_leaks_v6.py --file trades.jsonl --top 50
-Optional:
-  --same-sec 1
-  --fast-sec 60
-  --eps 1e-9
+Fixes vs your v6:
+- get_event() no longer reads `side` (LONG/SHORT is not an event)
+- is_close_row() is stricter (avoids misclassifying OPEN rows as CLOSE just because exit_price exists)
+- pick_open_ts/pick_close_ts now prefer *_ts / *_ts_ms fields (opened_at_ts/closed_at_ts etc.)
+- closes filtering uses object id (safe against equal dicts)
+- duration buckets include <=0s and unknown
 """
 from __future__ import annotations
 
@@ -21,7 +16,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 
 def parse_iso(s: str) -> Optional[datetime]:
@@ -38,22 +33,25 @@ def parse_iso(s: str) -> Optional[datetime]:
 
 
 def parse_ts(x: Any) -> Optional[float]:
-    """Return epoch seconds as float if possible."""
+    """Return epoch seconds as float if possible. Accepts epoch seconds/ms, iso strings, numeric strings."""
     if x is None:
         return None
     if isinstance(x, (int, float)):
-        # sometimes ms
         v = float(x)
+        # detect ms
         if v > 1e12:
             v /= 1000.0
         return v
     if isinstance(x, str):
-        dt = parse_iso(x)
+        s = x.strip()
+        if not s:
+            return None
+        dt = parse_iso(s)
         if dt:
             return dt.timestamp()
-        # numeric as string
+        # numeric as string (sec or ms)
         try:
-            v = float(x)
+            v = float(s)
             if v > 1e12:
                 v /= 1000.0
             return v
@@ -70,7 +68,8 @@ def seconds_between(a: Optional[float], b: Optional[float]) -> Optional[float]:
 
 def f_eq(a: Any, b: Any, eps: float) -> bool:
     try:
-        fa = float(a); fb = float(b)
+        fa = float(a)
+        fb = float(b)
         if not (math.isfinite(fa) and math.isfinite(fb)):
             return False
         return abs(fa - fb) <= eps
@@ -86,8 +85,8 @@ def get_trade_id(row: Dict[str, Any]) -> Optional[str]:
 
 
 def get_event(row: Dict[str, Any]) -> str:
-    # normalize typical keys
-    for k in ("event", "type", "side", "action", "kind", "status"):
+    # NOTE: do NOT read `side` here (LONG/SHORT is not an event)
+    for k in ("event", "type", "action", "kind", "status"):
         v = row.get(k)
         if isinstance(v, str) and v.strip():
             return v.strip().upper()
@@ -98,25 +97,52 @@ def is_open_row(row: Dict[str, Any]) -> bool:
     ev = get_event(row)
     if any(x in ev for x in ("OPEN", "ENTRY", "ENTER")):
         return True
-    # heuristic: has entry_price/opened_at but no exit_price/closed_at
-    if row.get("entry_price") is not None and row.get("exit_price") is None and row.get("closed_at") is None:
+    if row.get("is_open") is True:
+        return True
+    # heuristic: has entry/opened markers but no strong close markers
+    if row.get("entry_price") is not None and not is_close_row(row):
+        return True
+    if row.get("opened_at") is not None and not is_close_row(row):
         return True
     return False
 
 
 def is_close_row(row: Dict[str, Any]) -> bool:
     ev = get_event(row)
-    if any(x in ev for x in ("CLOSE", "EXIT")):
+    if any(x in ev for x in ("CLOSE", "CLOSED", "EXIT")):
         return True
-    # heuristic: has exit_price/closed_at/reason
-    if row.get("exit_price") is not None or row.get("closed_at") is not None or row.get("exit_reason") is not None:
-        # but avoid misclassifying opens that already include exit placeholders
+    if row.get("is_open") is False:
         return True
+
+    # Strong close signals
+    if row.get("closed_at") is not None or row.get("closed_at_ts") is not None:
+        return True
+    if row.get("pnl_usdt") is not None or row.get("pnl") is not None:
+        return True
+
+    reason = row.get("exit_reason") or row.get("reason")
+    if reason is not None:
+        return True
+
+    # exit_price alone is weak and can be placeholder on OPEN rows
     return False
 
 
 def pick_open_ts(row: Dict[str, Any]) -> Optional[float]:
-    for k in ("opened_at", "open_ts", "open_time", "ts", "timestamp"):
+    # Prefer explicit numeric timestamps first (ms or sec)
+    for k in (
+        "opened_at_ts",
+        "ts_open_ms",
+        "open_ts",
+        "open_time_ms",
+        "ts_open",
+    ):
+        v = parse_ts(row.get(k))
+        if v is not None:
+            return v
+
+    # Then ISO / generic
+    for k in ("opened_at", "open_time", "ts", "timestamp"):
         v = parse_ts(row.get(k))
         if v is not None:
             return v
@@ -124,7 +150,19 @@ def pick_open_ts(row: Dict[str, Any]) -> Optional[float]:
 
 
 def pick_close_ts(row: Dict[str, Any]) -> Optional[float]:
-    for k in ("closed_at", "close_ts", "close_time", "exit_ts", "ts", "timestamp"):
+    for k in (
+        "closed_at_ts",
+        "ts_close_ms",
+        "close_ts",
+        "close_time_ms",
+        "ts_close",
+        "exit_ts",
+    ):
+        v = parse_ts(row.get(k))
+        if v is not None:
+            return v
+
+    for k in ("closed_at", "close_time", "ts", "timestamp"):
         v = parse_ts(row.get(k))
         if v is not None:
             return v
@@ -163,12 +201,12 @@ def main() -> None:
     counters = Counter()
     examples: List[str] = []
 
-    # stats for duration buckets
     buckets = Counter()
 
     for tid, rs in by_id.items():
         opens = [r for r in rs if is_open_row(r)]
-        closes = [r for r in rs if is_close_row(r) and r not in opens]
+        open_ids = {id(r) for r in opens}
+        closes = [r for r in rs if is_close_row(r) and id(r) not in open_ids]
 
         if opens and closes:
             counters["has_open_and_close_rows"] += 1
@@ -177,25 +215,21 @@ def main() -> None:
         else:
             counters["openish_trades"] += 1
 
-        # choose "best" open/close row (latest close, earliest open)
         open_row = min(opens, key=lambda r: pick_open_ts(r) or 9e18) if opens else None
-        close_row = max(closes, key=lambda r: pick_close_ts(r) or -9e18) if closes else None
+        close_row = (
+            max(closes, key=lambda r: pick_close_ts(r) or -9e18) if closes else None
+        )
 
         if open_row and close_row:
             ot = pick_open_ts(open_row)
             ct = pick_close_ts(close_row)
             dur = seconds_between(ot, ct)
-            if dur is not None:
-                if dur <= args.same_sec:
-                    counters["close_same_timestamp_<=same_sec"] += 1
-                    if len(examples) < args.top:
-                        reason = close_row.get("exit_reason") or close_row.get("reason")
-                        examples.append(f"- {tid}: close within {dur:.2f}s (<= {args.same_sec}s) reason={reason}")
-                if dur <= args.fast_sec:
-                    counters["close_fast_<=fast_sec"] += 1
 
-                # duration buckets
-                if dur <= 1:
+            # duration buckets
+            if dur is not None:
+                if dur <= 0:
+                    buckets["<=0s"] += 1
+                elif dur <= 1:
                     buckets["0-1s"] += 1
                 elif dur <= 60:
                     buckets["1-60s"] += 1
@@ -207,12 +241,35 @@ def main() -> None:
                     buckets["15-60m"] += 1
                 else:
                     buckets[">60m"] += 1
+            else:
+                buckets["unknown"] += 1
+
+            if dur is not None:
+                if dur <= args.same_sec:
+                    counters["close_same_timestamp_<=same_sec"] += 1
+                    if len(examples) < args.top:
+                        reason = close_row.get("exit_reason") or close_row.get("reason")
+                        examples.append(
+                            f"- {tid}: close within {dur:.2f}s (<= {args.same_sec}s) reason={reason}"
+                        )
+                if dur <= args.fast_sec:
+                    counters["close_fast_<=fast_sec"] += 1
 
             # exact tp/sl checks (if fields exist)
             ep = open_row.get("entry_price")
             xp = close_row.get("exit_price")
-            tp = close_row.get("take_price") or close_row.get("tp") or open_row.get("take_price") or open_row.get("tp")
-            sl = close_row.get("stop_price") or close_row.get("sl") or open_row.get("stop_price") or open_row.get("sl")
+            tp = (
+                close_row.get("take_price")
+                or close_row.get("tp")
+                or open_row.get("take_price")
+                or open_row.get("tp")
+            )
+            sl = (
+                close_row.get("stop_price")
+                or close_row.get("sl")
+                or open_row.get("stop_price")
+                or open_row.get("sl")
+            )
 
             if f_eq(xp, tp, args.eps) and tp is not None:
                 counters["exit_equals_take"] += 1
@@ -228,15 +285,24 @@ def main() -> None:
                 if len(examples) < args.top:
                     examples.append(f"- {tid}: entry_price==50000 (placeholder/debug?)")
 
+            # quick symbol/price mismatch heuristic (not leak, but data bug indicator)
             sym = open_row.get("symbol") or close_row.get("symbol")
-            if sym and sym.upper().startswith("DOT") and f_eq(ep, 50000.0, args.eps):
-                counters["symbol_price_mismatch"] += 1
-                if len(examples) < args.top:
-                    examples.append(f"- {tid}: symbol-price mismatch {sym} entry={ep}")
+            if sym and sym.upper() not in ("BTCUSDT", "ETHUSDT"):
+                try:
+                    if ep is not None and float(ep) > 10000:
+                        counters["symbol_price_mismatch"] += 1
+                        if len(examples) < args.top:
+                            examples.append(
+                                f"- {tid}: symbol-price mismatch {sym} entry={ep}"
+                            )
+                except Exception:
+                    pass
 
-    print("=== Trades JSONL Leak Analyzer v6 ===")
+    print("=== Trades JSONL Leak Analyzer v6.1 ===")
     print(f"file: {args.file}")
-    print(f"rows: {len(rows)} | unique trade_id: {len(by_id)} | rows_without_trade_id: {no_id}")
+    print(
+        f"rows: {len(rows)} | unique trade_id: {len(by_id)} | rows_without_trade_id: {no_id}"
+    )
     print()
 
     print("=== Summary (issue counters) ===")
@@ -249,7 +315,8 @@ def main() -> None:
 
     print("=== Duration buckets (by opened_at/closed_at) ===")
     if buckets:
-        for k in ("0-1s","1-60s","1-5m","5-15m","15-60m",">60m"):
+        order = ("<=0s", "0-1s", "1-60s", "1-5m", "5-15m", "15-60m", ">60m", "unknown")
+        for k in order:
             if k in buckets:
                 print(f"{k}: {buckets[k]}")
     else:
@@ -262,9 +329,13 @@ def main() -> None:
     print()
 
     print("=== Notes ===")
-    print("- For M5/M15 you should see 'close_same_timestamp_<=same_sec' drop vs 1m if same-candle leak was the cause.")
-    print("- If exact TP/SL is still huge, you may still be evaluating future window starting on the entry candle.")
-    print("- placeholder_entry_50000 / symbol_price_mismatch usually means a bad anchor/override or stale debug default.")
+    print("- Main red flag: close_same_timestamp_<=same_sec (<= 1s by default).")
+    print(
+        "- If exact TP/SL is huge AND same-timestamp is huge, your future window likely overlaps entry candle."
+    )
+    print(
+        "- placeholder_entry_50000 / symbol_price_mismatch usually means bad anchor/override or stale debug default."
+    )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-python-binance
 python-telegram-bot
 pandas
 sqlalchemy
 pydantic
 loguru
+pybit==5.6.0

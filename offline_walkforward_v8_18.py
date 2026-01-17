@@ -64,9 +64,20 @@ from bot_core.config.settings import load_settings
 from bot_core.data.market_data import CandleRequest, OfflineCSVMarketData
 from bot_core.data.resample_v2 import resample_ohlcv
 from bot_core.data.trade_store_v2 import TradeStoreV2
-from bot_core.exchange.binance_client_v4 import (
-    BinanceClientWrapperV4 as BinanceClientWrapper,
-)
+
+# --- BYBIT FIX: stop calling Bybit client "BinanceClientWrapper" ---
+# This keeps your script compatible even if the class inside bybit_client_v4.py
+# is named either BybitClientWrapperV4 or BinanceClientWrapperV4.
+try:
+    from bot_core.exchange.bybit_client_v4 import (
+        BybitClientWrapperV4 as BybitClientWrapper,
+    )
+except Exception:
+    from bot_core.exchange.bybit_client_v4 import (
+        BinanceClientWrapperV4 as BybitClientWrapper,
+    )
+# ---------------------------------------------------------------
+
 from bot_core.learning.experience_store_v1 import ExperienceStoreV1
 from bot_core.learning.policy_v2_risk_tuner import PolicyV2RiskTuner
 from bot_core.learning.policy_v4_cooldown import PolicyV4Cooldown
@@ -793,7 +804,10 @@ def main():
 
     settings = load_settings()
     notifier = TelegramNotifier(None, None)  # disabled
-    client = BinanceClientWrapper(settings)
+
+    # --- BYBIT FIX: use Bybit wrapper (import above) ---
+    client = BybitClientWrapper(settings)
+    # --------------------------------------------------
 
     store = TradeStoreV2(args.trades_file)
     md = OfflineCSVMarketData("data")

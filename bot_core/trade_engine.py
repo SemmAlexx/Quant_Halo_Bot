@@ -5,7 +5,7 @@ from loguru import logger
 
 from bot_core.data.trade_models import Trade
 from bot_core.data.trade_store import TradeStore
-from bot_core.exchange.binance_client_v4 import BinanceClientWrapperV4
+from bot_core.exchange.bybit_client_v4 import BybitClientWrapperV4
 from bot_core.notifiers.telegram_notifier import TelegramNotifier
 from bot_core.risk.risk_manager import RiskManager
 
@@ -13,7 +13,7 @@ from bot_core.risk.risk_manager import RiskManager
 class TradeEngine:
     def __init__(
         self,
-        client: BinanceClientWrapperV4,
+        client: BybitClientWrapperV4,
         risk: RiskManager,
         store: TradeStore,
         notifier: TelegramNotifier,

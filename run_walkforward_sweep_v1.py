@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -32,16 +34,32 @@ def main():
         "--extra-args",
         type=str,
         default="",
-        help="extra args string passed to walkforward script",
+        help='extra args string passed to walkforward script (supports quotes), e.g. --extra-args "--dd-on --regime"',
     )
     args = ap.parse_args()
 
     out_path = Path(args.out)
     rows: list[dict[str, Any]] = []
 
-    extra = (
-        [x for x in args.extra_args.split(" ") if x.strip()] if args.extra_args else []
-    )
+    # ✅ robust: respects quoted strings
+    extra = shlex.split(args.extra_args) if args.extra_args else []
+
+    # ✅ stable CSV columns regardless of first row being FAIL
+    fields = [
+        "seed",
+        "episodes",
+        "ok",
+        "error",
+        "trades",
+        "winrate",
+        "pnl_sum",
+        "pnl_avg",
+        "profit_factor",
+        "max_drawdown_usdt",
+        "best_win_streak",
+        "best_loss_streak",
+        "sharpe_like",
+    ]
 
     for seed in range(1, args.seeds + 1):
         trades_file = f"trades_seed_{seed}.jsonl"
@@ -55,7 +73,7 @@ def main():
                 pass
 
         cmd = [
-            "python",
+            sys.executable,  # ✅ uses venv python
             args.script,
             "--episodes",
             str(args.episodes),
@@ -69,20 +87,27 @@ def main():
 
         rc, out = _run(cmd)
         if rc != 0:
+            err_preview = out.strip().splitlines()[-25:]
             rows.append(
                 {
                     "seed": seed,
                     "episodes": args.episodes,
                     "ok": 0,
-                    "error": f"rc={rc}",
-                    "pnl_sum": "",
+                    "error": f"rc={rc} | " + " / ".join(err_preview[:5]),
+                    "trades": "",
                     "winrate": "",
+                    "pnl_sum": "",
+                    "pnl_avg": "",
                     "profit_factor": "",
                     "max_drawdown_usdt": "",
-                    "trades": "",
+                    "best_win_streak": "",
+                    "best_loss_streak": "",
+                    "sharpe_like": "",
                 }
             )
             print(f"[seed {seed}] FAIL rc={rc}")
+            # helpful debug
+            print("\n".join(err_preview))
             continue
 
         m = an.compute_metrics(trades_file)
@@ -93,28 +118,34 @@ def main():
                     "episodes": args.episodes,
                     "ok": 0,
                     "error": "no closed trades",
-                    "pnl_sum": "",
+                    "trades": "",
                     "winrate": "",
+                    "pnl_sum": "",
+                    "pnl_avg": "",
                     "profit_factor": "",
                     "max_drawdown_usdt": "",
-                    "trades": "",
+                    "best_win_streak": "",
+                    "best_loss_streak": "",
+                    "sharpe_like": "",
                 }
             )
             print(f"[seed {seed}] WARN no closed trades")
             continue
+
+        pf = m["profit_factor"]
+        if pf == float("inf"):
+            pf = 999999.0
 
         row = {
             "seed": seed,
             "episodes": args.episodes,
             "ok": 1,
             "error": "",
-            "trades": m["trades"],
+            "trades": int(m["trades"]),
             "winrate": round(float(m["winrate"]), 6),
             "pnl_sum": round(float(m["pnl_sum"]), 6),
             "pnl_avg": round(float(m["pnl_avg"]), 6),
-            "profit_factor": (
-                m["profit_factor"] if m["profit_factor"] != float("inf") else 999999.0
-            ),
+            "profit_factor": round(float(pf), 6),
             "max_drawdown_usdt": round(float(m["max_drawdown_usdt"]), 6),
             "best_win_streak": int(m["best_win_streak"]),
             "best_loss_streak": int(m["best_loss_streak"]),
@@ -135,12 +166,10 @@ def main():
                     pass
 
     # write CSV
-    if rows:
-        fields = list(rows[0].keys())
-        with out_path.open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=fields)
-            w.writeheader()
-            w.writerows(rows)
+    with out_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
 
     print(f"\nSaved: {out_path}")
 

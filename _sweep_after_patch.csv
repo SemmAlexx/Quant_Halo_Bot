@@ -1,0 +1,4 @@
+seed,episodes,ok,error,trades,winrate,pnl_sum,pnl_avg,profit_factor,max_drawdown_usdt,best_win_streak,best_loss_streak,sharpe_like
+1,30,1,,30,0.466667,42.237467,1.407916,1.44477,42.0,5,7,0.171955
+2,30,1,,30,0.433333,12.133333,0.404444,1.114465,41.0,4,6,0.051139
+3,30,1,,30,0.466667,34.733333,1.157778,1.343894,46.0,3,5,0.140068
