@@ -1,0 +1,9 @@
+title = "Quant Halo credential scan"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "telegram-bot-token-format"
+description = "Telegram bot token-shaped credential"
+regex = '''\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b'''

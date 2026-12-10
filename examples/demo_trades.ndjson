@@ -1,0 +1,5 @@
+{"event":"CLOSE","trade_id":"fixture-a","symbol":"DEMO_A","side":"LONG","strategy":"synthetic-fixture","leverage":1,"pnl_usdt":2.0,"exit_reason":"TIME","opened_at_ts":1704067200,"closed_at_ts":1704067260}
+{"event":"CLOSE","trade_id":"fixture-b","symbol":"DEMO_A","side":"LONG","strategy":"synthetic-fixture","leverage":1,"pnl_usdt":-2.0,"exit_reason":"TIME","opened_at_ts":1704067260,"closed_at_ts":1704067320}
+{"event":"CLOSE","trade_id":"fixture-c","symbol":"DEMO_B","side":"SHORT","strategy":"synthetic-fixture","leverage":1,"pnl_usdt":1.0,"exit_reason":"TIME","opened_at_ts":1704067320,"closed_at_ts":1704067380}
+{"event":"CLOSE","trade_id":"fixture-d","symbol":"DEMO_B","side":"SHORT","strategy":"synthetic-fixture","leverage":1,"pnl_usdt":-1.0,"exit_reason":"TIME","opened_at_ts":1704067380,"closed_at_ts":1704067440}
+{"event":"OPEN","trade_id":"fixture-open","symbol":"DEMO_A","side":"LONG","strategy":"synthetic-fixture","is_open":true,"opened_at_ts":1704067440}

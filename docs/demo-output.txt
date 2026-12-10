@@ -1,0 +1,19 @@
+SYNTHETIC FIXTURE OUTPUT — NOT A TRADING RESULT
+
+=== TRADES REPORT ===
+file: examples/demo_trades.ndjson
+trades: 4
+winrate: 50.00%
+pnl_sum: 0.00 USDT | pnl_avg: 0.0000
+profit_factor: 1.0
+max_drawdown: 2.00 USDT
+streaks: win=1 loss=1
+sharpe_like: 0.000
+reasons: {'TIME': 4}
+
+--- TOP strategies by pnl_sum ---
+synthetic-fixture            trades=   4 winrate=50.00% pnl_sum=0.00
+
+--- TOP symbols by pnl_sum ---
+DEMO_A     trades=   2 winrate=50.00% pnl_sum=0.00
+DEMO_B     trades=   2 winrate=50.00% pnl_sum=0.00

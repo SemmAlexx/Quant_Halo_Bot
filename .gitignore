@@ -5,7 +5,18 @@ __pycache__/
 
 # Virtual env
 venv/
+.venv/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.sqlite*
+credentials*.json
+tokens*.json
 
 # Data & runs
 data/*.csv
